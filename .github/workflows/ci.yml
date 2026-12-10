@@ -8,7 +8,8 @@ name: ci
 # tag publishes the piece once the host and cross-target checks pass.
 on:
   push:
-    branches: ["**"]
+    # A native-deps pull request is tested by its pull_request run alone.
+    branches: ["**", "!day-deps/**"]
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
   pull_request:
   workflow_dispatch:
