@@ -20,7 +20,7 @@ material = ["dep:day-toolkit-material", "dep:day-platform-android"]
 java = ["platform/android/DayGoogleMap.java"]
 proguard = ["platform/android/proguard-rules.pro"]
 manifest-components = ["platform/android/components.xml"]
-gradle-dependencies = ["com.google.android.gms:play-services-maps:20.0.0"]
+gradle-dependencies = ["com.google.android.gms:play-services-maps:20.1.0"]
 
 [dependencies]
 day-piece-map = { version = "0.*", path = "../..", features = ["native-bridge"] }
