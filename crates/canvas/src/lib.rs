@@ -33,6 +33,7 @@ mod attribution;
 pub mod camera;
 pub mod expression;
 pub mod mvt;
+mod pinch;
 pub mod render;
 pub mod sample;
 pub mod source;

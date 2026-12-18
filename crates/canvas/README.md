@@ -49,8 +49,24 @@ and links required by the source (such as OpenFreeMap and OpenMapTiles) remain v
 
 One finger drags, two pinch to zoom and twist to turn, and a wheel or trackpad pans and
 zooms, on every platform. A swipe glides on and slows the way Apple Maps and Google Maps do,
-a pinch carries its speed on for a moment, a double tap zooms in a level about the spot, and
-a twist that ends near north settles on north. A finger down stops any glide or flight.
+a double tap zooms in a level about the spot, and a twist that ends near north settles on
+north. A finger down stops any glide or flight.
+
+A pinch follows the rules `MKMapView` applies to a pinch, as measured on iOS 27:
+
+- The map stays under the fingers. It zooms about their midpoint and moves with it.
+- The zoom follows each change in the distance between the fingers, so at a zoom limit it
+  turns around as soon as the fingers do.
+- A distance under 1% of the distance the pinch began with is not applied. Fingers that merge
+  into one contact, or a simulated pinch whose two pointers cross, would otherwise zoom out
+  by 10 levels or more.
+- A pinch released faster than 3 times its starting distance per second glides on. A glide in
+  loses 0.5% of its speed every millisecond and a glide out 2.25%, so a pinch out stops close
+  to where the fingers left it. A slower release does not glide.
+- Gestures zoom out as far as zoom 1, where the world is 1024 points wide. `zoom_by`, `fly_to`
+  and `jump_to` reach zoom 0.
+
+A drag or a two-finger pan that rests for a tenth of a second before it lifts does not glide.
 
 ### Markers, taps and the camera
 

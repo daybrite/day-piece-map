@@ -15,7 +15,7 @@ use crate::camera::{Camera, LngLat};
 use crate::render::{self, FeatureHit, Pass, RenderTile, Scene, Sprite, Stats, TileData};
 use crate::source::{SourceSpec, TileId, TileSource};
 use crate::style::Style;
-use crate::{Error, mvt, source};
+use crate::{Error, mvt, pinch, source};
 use day_geometry::{Affine, Angle, Color, Point, Rect, Size};
 use day_pieces::prelude::*;
 use day_pieces::{Draw, IntoReactive, TextStyle};
@@ -102,6 +102,8 @@ const RASTER_MAX_ZOOM: u8 = 22;
 const FLING_DECAY_PER_MS: f64 = 0.998;
 /// A release slower than this, in points per second, is a stop, not a swipe.
 const FLING_MIN_SPEED: f64 = 60.0;
+/// A finger still for this long, in seconds, when it lifts was at rest, and nothing glides.
+const FLING_REST: f64 = 0.1;
 /// The glide ends below this speed, in points per second.
 const FLING_STOP_SPEED: f64 = 2.0;
 /// The fastest glide, in points per second; a flick past this is clamped.
@@ -136,9 +138,16 @@ struct State {
     size: Size,
     /// A drag's translation at its last event, so each event applies only its own movement.
     drag_last: Point,
-    /// The zoom when a pinch began; `None` between pinches, which is also how a lone wheel
-    /// event (no `Began`) is told from a gesture.
-    pinch_base: Option<f64>,
+    /// When a drag or a two-finger pan last moved the map, in seconds on the gesture clock. A
+    /// finger that then stays put before it lifts has stopped the map, whatever velocity the
+    /// platform's recognizer still reports for it.
+    moved_at: f64,
+    /// The pinch in progress; `None` between pinches, which is also how a lone wheel event (no
+    /// `Began`) is told from a gesture.
+    pinch: Option<pinch::Track>,
+    /// A bracketed two-finger pan is in progress. Its events move the map with the fingers, so
+    /// a pinch delivered alongside it leaves the fingers' midpoint to the pan.
+    panning: bool,
     /// The view a gesture moved to since the last frame, applied once per display frame: a
     /// trackpad reports faster than a frame can be recorded and replayed, and recording every
     /// event is what makes a pan lag behind the finger.
@@ -175,11 +184,6 @@ struct State {
     raster_scale: f64,
     /// The last few raster paint times, for that decision.
     paint_samples: Vec<f64>,
-    /// The zooms a pinch passed through (as `x`), for its momentum at release. Pinch events
-    /// carry no velocity, so the pinch measures its own the way Day measures a drag's.
-    pinch_velocity: day_core::gesture::VelocityTracker,
-    /// Where the pinch was last, the point its momentum zooms about.
-    pinch_location: Point,
     /// The zoom glide after a pinch; dropping it stops it.
     zoom_fling: Option<day_core::frame::FrameHandle>,
     /// The bearing when a twist began; `None` between twists, which is also how a lone
@@ -288,7 +292,9 @@ pub fn map_with_client<M>(
             sprite: None,
             size: Size::new(1.0, 1.0),
             drag_last: Point::ZERO,
-            pinch_base: None,
+            moved_at: 0.0,
+            pinch: None,
+            panning: false,
             pending: None,
             frame: None,
             rasters: HashMap::new(),
@@ -305,8 +311,6 @@ pub fn map_with_client<M>(
             fling: None,
             raster_scale: RASTER_SCALE,
             paint_samples: Vec::new(),
-            pinch_velocity: day_core::gesture::VelocityTracker::default(),
-            pinch_location: Point::ZERO,
             zoom_fling: None,
             rotate_base: None,
             rotating: false,
@@ -405,17 +409,22 @@ pub fn map_with_client<M>(
                 DragPhase::Began => begin_touch(&shared),
                 DragPhase::Changed => {}
                 DragPhase::Ended => {
-                    pan_by(&shared, delta);
+                    pan_by(&shared, delta, true);
                     end_touch(&shared, drag.velocity);
                     return;
                 }
             }
-            pan_by(&shared, delta);
+            pan_by(&shared, delta, false);
         }
     };
     let on_pan = {
         let shared = shared.clone();
         move |pan: Pan| {
+            match pan.phase {
+                DragPhase::Began => shared.state.borrow_mut().panning = true,
+                DragPhase::Changed => {}
+                DragPhase::Ended => shared.state.borrow_mut().panning = false,
+            }
             if !shared.view.common.interaction.get_untracked().pan {
                 return;
             }
@@ -425,57 +434,57 @@ pub fn map_with_client<M>(
                 DragPhase::Began => begin_touch(&shared),
                 DragPhase::Changed => {}
                 DragPhase::Ended => {
-                    pan_by(&shared, pan.delta);
+                    pan_by(&shared, pan.delta, true);
                     end_touch(&shared, pan.velocity);
                     return;
                 }
             }
-            pan_by(&shared, pan.delta);
+            pan_by(&shared, pan.delta, false);
         }
     };
     let on_pinch = {
         let shared = shared.clone();
         move |pinch: Pinch| {
-            if !shared.view.common.interaction.get_untracked().zoom {
+            let interaction = shared.view.common.interaction.get_untracked();
+            if !interaction.zoom {
+                shared.state.borrow_mut().pinch = None;
                 return;
             }
             let now = day_core::frame::now_secs();
-            let zoom = {
-                let current = camera_now(&shared).zoom;
+            let (step, glide) = {
                 let mut st = shared.state.borrow_mut();
-                st.pinch_location = pinch.location;
                 match pinch.phase {
+                    // Nothing moves yet: the scale counts from here.
                     DragPhase::Began => {
                         stop_motion(&mut st);
-                        st.pinch_base = Some(current);
-                        st.pinch_velocity.reset();
-                        st.pinch_velocity.push(now, Point::new(current, 0.0));
-                        current
+                        st.pinch = Some(pinch::Track::began(pinch.location));
+                        return;
                     }
-                    DragPhase::Changed => match st.pinch_base {
-                        // Cumulative since Began.
-                        Some(base) => {
-                            let z = base + pinch.scale.max(1e-6).log2();
-                            st.pinch_velocity.push(now, Point::new(z, 0.0));
-                            z
-                        }
+                    DragPhase::Changed => match st.pinch.as_mut() {
+                        Some(track) => (track.update(now, pinch.scale, pinch.location), None),
                         // A lone wheel event: the scale is this event's own factor.
-                        None => current + pinch.scale.max(1e-6).log2(),
+                        None => (pinch::Step::lone(pinch.scale), None),
                     },
                     DragPhase::Ended => {
-                        let z = match st.pinch_base {
-                            Some(base) => base + pinch.scale.max(1e-6).log2(),
-                            None => current,
+                        let Some(mut track) = st.pinch.take() else {
+                            return;
                         };
-                        st.pinch_base = None;
-                        z
+                        let step = track.end(pinch.scale, pinch.location);
+                        let velocity = track.release_velocity(now);
+                        (step, pinch::Glide::new(track.scale(), velocity))
                     }
                 }
             };
-            let camera = camera_now(&shared);
+            // The map stays under the fingers: it moves with their midpoint and zooms about it.
+            let follows = interaction.pan && !shared.state.borrow().panning;
+            let mut camera = camera_now(&shared);
+            if follows {
+                camera = camera.panned(step.moved);
+            }
+            let zoom = gesture_zoom(camera.zoom, camera.zoom + step.factor.log2());
             move_to(&shared, camera.zoomed_about(zoom, pinch.location));
-            if pinch.phase == DragPhase::Ended {
-                end_pinch(&shared, zoom, now);
+            if let Some(glide) = glide {
+                glide_zoom(&shared, glide, pinch.location);
             }
         }
     };
@@ -570,53 +579,52 @@ fn stop_motion(st: &mut State) {
     st.animation = None;
 }
 
-/// The pinch lifted at `zoom`: keep zooming with the speed of its last tenth of a second,
-/// decaying, about the point it was at, the way Apple Maps and Google Maps carry a pinch on.
+/// Carry a pinch on after the fingers lift, about the point they left: every frame zooms by
+/// the factor the glide's scale changed by, until the glide ends or the zoom reaches a limit.
 #[expect(
     clippy::float_cmp,
     reason = "an unchanged zoom is detected by exact equality with the value it was computed from"
 )]
-fn end_pinch(shared: &Rc<Shared>, zoom: f64, now: f64) {
-    let (velocity, anchor) = {
-        let mut st = shared.state.borrow_mut();
-        st.pinch_velocity.push(now, Point::new(zoom, 0.0));
-        let velocity = st.pinch_velocity.velocity(now).x;
-        st.pinch_velocity.reset();
-        (velocity, st.pinch_location)
-    };
-    if velocity.abs() < ZOOM_FLING_MIN {
-        return;
-    }
-    let mut v = velocity.clamp(-ZOOM_FLING_MAX, ZOOM_FLING_MAX);
+fn glide_zoom(shared: &Rc<Shared>, mut glide: pinch::Glide, anchor: Point) {
     let shared2 = shared.clone();
     let handle = shared.clock.subscribe(move |frame| {
         let dt = frame.delta.as_secs_f64();
         if dt <= 0.0 {
             return std::ops::ControlFlow::Continue(());
         }
-        v *= ZOOM_FLING_DECAY_PER_MS.powf(dt * 1000.0);
-        if v.abs() < ZOOM_FLING_STOP {
+        let Some(factor) = glide.step(dt) else {
             return std::ops::ControlFlow::Break(());
-        }
+        };
         let camera = camera_now(&shared2);
-        let target = camera.zoomed_about(camera.zoom + v * dt, anchor);
+        let zoom = gesture_zoom(camera.zoom, camera.zoom + factor.log2());
+        let target = camera.zoomed_about(zoom, anchor);
         if target.zoom == camera.zoom {
             return std::ops::ControlFlow::Break(());
         }
-        move_to(&shared2, target);
+        // This is a display frame already, so the camera moves now. An event that arrived since
+        // the last frame has a camera waiting to be applied, and the glide joins it.
+        let waiting = shared2.state.borrow().pending.is_some();
+        if waiting {
+            move_to(&shared2, target);
+        } else {
+            show(&shared2, target);
+        }
         std::ops::ControlFlow::Continue(())
     });
     shared.state.borrow_mut().zoom_fling = Some(handle);
 }
 
-/// A pinch released slower than this, in zoom levels per second, stops dead.
-const ZOOM_FLING_MIN: f64 = 0.4;
-/// The fastest zoom glide, in levels per second.
-const ZOOM_FLING_MAX: f64 = 6.0;
-/// The glide ends below this speed.
-const ZOOM_FLING_STOP: f64 = 0.02;
-/// A zoom glide is shorter than a pan's: the speed decays by this factor every millisecond.
-const ZOOM_FLING_DECAY_PER_MS: f64 = 0.992;
+/// The zoom a gesture moves to from `from` when it asks for `to`: no further out than
+/// [`GESTURE_MIN_ZOOM`]. A view the app has set below that zoom stays where it is until a
+/// gesture zooms it in.
+fn gesture_zoom(from: f64, to: f64) -> f64 {
+    to.max(GESTURE_MIN_ZOOM.min(from))
+}
+
+/// The furthest out a pinch, a wheel or a one-finger zoom takes the map: the world 1024 points
+/// wide, which is where Apple Maps stops. `MapView::zoom_by`, `fly_to` and the rest of the
+/// camera API reach every zoom down to zero.
+const GESTURE_MIN_ZOOM: f64 = 1.0;
 
 /// A tap: a second one within `DOUBLE_TAP_SECS` and `DOUBLE_TAP_SLOP` points zooms in a level
 /// about the spot; otherwise, once that window has passed, the tap is reported with what was
@@ -706,7 +714,8 @@ fn tap_zoom_by(shared: &Rc<Shared>, drag: Drag) -> bool {
         )
     };
     let camera = camera_now(shared);
-    move_to(shared, camera.zoomed_about(zoom.0, zoom.1));
+    let level = gesture_zoom(camera.zoom, zoom.0);
+    move_to(shared, camera.zoomed_about(level, zoom.1));
     true
 }
 
@@ -994,10 +1003,6 @@ fn camera_now(shared: &Rc<Shared>) -> Camera {
 
 /// Move to `camera` at the next display frame. Several events in one frame leave one camera,
 /// one signal write and one re-record.
-#[expect(
-    clippy::float_cmp,
-    reason = "the bearing signal is written only when the value differs at all"
-)]
 fn move_to(shared: &Rc<Shared>, camera: Camera) {
     let mut st = shared.state.borrow_mut();
     st.pending = Some(camera);
@@ -1010,13 +1015,22 @@ fn move_to(shared: &Rc<Shared>, camera: Camera) {
                 st.pending.take()
             };
             if let Some(camera) = camera {
-                shared.view.common.center.set(camera.center);
-                shared.view.common.zoom.set(camera.zoom);
-                if shared.view.common.bearing.get_untracked() != camera.bearing {
-                    shared.view.common.bearing.set(camera.bearing);
-                }
+                show(&shared, camera);
             }
         }));
+    }
+}
+
+/// Write `camera` to the view's signals, which redraws the map.
+#[expect(
+    clippy::float_cmp,
+    reason = "the bearing signal is written only when the value differs at all"
+)]
+fn show(shared: &Rc<Shared>, camera: Camera) {
+    shared.view.common.center.set(camera.center);
+    shared.view.common.zoom.set(camera.zoom);
+    if shared.view.common.bearing.get_untracked() != camera.bearing {
+        shared.view.common.bearing.set(camera.bearing);
     }
 }
 
@@ -1025,12 +1039,17 @@ fn begin_touch(shared: &Rc<Shared>) {
     stop_motion(&mut shared.state.borrow_mut());
 }
 
-/// The finger lifted with `release` velocity (points per second on screen, `Drag::velocity`,
-/// which is zero after a rest) and, if it was a swipe, glide on with it, decaying as
-/// `UIScrollView` does. Tiles and labels follow the camera as they do under a finger.
+/// The finger lifted with `release` velocity (points per second on screen, `Drag::velocity`)
+/// and, if it was a swipe, glide on with it, decaying as `UIScrollView` does. Tiles and labels
+/// follow the camera as they do under a finger. A finger that rested before it lifted leaves
+/// the map where it is: a platform recognizer can report the velocity of its last movement
+/// however long ago that was.
 fn end_touch(shared: &Rc<Shared>, release: Point) {
     let screen_speed = (release.x * release.x + release.y * release.y).sqrt();
     if screen_speed < FLING_MIN_SPEED {
+        return;
+    }
+    if day_core::frame::now_secs() - shared.state.borrow().moved_at > FLING_REST {
         return;
     }
     let camera = camera_now(shared);
@@ -1072,9 +1091,14 @@ fn end_touch(shared: &Rc<Shared>, release: Point) {
     shared.state.borrow_mut().fling = Some(handle);
 }
 
-fn pan_by(shared: &Rc<Shared>, delta: Point) {
+/// Move the map by a finger's `delta`. `lifting` is the event that ends the gesture, which
+/// does not count as the finger moving.
+fn pan_by(shared: &Rc<Shared>, delta: Point, lifting: bool) {
     if delta == Point::ZERO {
         return;
+    }
+    if !lifting {
+        shared.state.borrow_mut().moved_at = day_core::frame::now_secs();
     }
     let camera = camera_now(shared);
     move_to(shared, camera.panned(delta));

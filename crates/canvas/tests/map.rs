@@ -11,7 +11,7 @@ use day_part_http::Client;
 use day_part_http::simulation::{ManualClock, Reply, Simulation};
 use day_piece_map_canvas::mvt::{self, Layer, Tile};
 use day_piece_map_canvas::{
-    CanvasMapView, Feature, GeometryType, LngLat, MapStatus, Marker, Value, map_with_client,
+    Camera, CanvasMapView, Feature, GeometryType, LngLat, MapStatus, Marker, Value, map_with_client,
 };
 use day_reactive::flush_sync;
 use day_spec::{DragPhase, DrawOp, Event, GestureKind, NodeId, WindowOptions};
@@ -443,6 +443,9 @@ fn a_swipe_glides_on_and_a_touch_stops_it() {
     t += 0.4;
     f.tick_at(t);
     std::thread::sleep(REST);
+    // A platform recognizer can still report the speed of the movement before the rest. The
+    // rest decides.
+    release(2500.0);
     drag(DragPhase::Ended, 40.0);
     t += 0.016;
     f.tick_at(t);
@@ -456,6 +459,275 @@ fn a_swipe_glides_on_and_a_touch_stops_it() {
     );
     // Let the tiles the glide asked for arrive, then take the tree down while the thread's
     // locals are alive: a fetch cancelled during thread teardown has nothing left to post to.
+    f.settle();
+    drop(f);
+    day_core::uninstall_tree();
+}
+
+/// The camera the fixture's 512-point map shows.
+fn camera(f: &Fixture) -> Camera {
+    Camera::new(
+        f.view.common.center.get_untracked(),
+        f.view.common.zoom.get_untracked(),
+        Size::new(512.0, 512.0),
+    )
+}
+
+/// Put the view at `zoom`, as an app would.
+fn set_zoom(f: &Fixture, zoom: f64) {
+    f.view.common.zoom.set(zoom);
+    flush_sync();
+    f.tick();
+}
+
+#[test]
+fn a_pinch_keeps_the_map_under_the_fingers() {
+    let f = boot();
+    f.settle();
+    let (node, _) = f.canvas();
+    let pinch = |phase, scale: f64, location: Point| {
+        f.probe.emit(
+            NodeId(node),
+            Event::Pinch {
+                phase,
+                scale,
+                location,
+            },
+        );
+    };
+    // The fingers spread to twice their distance while their midpoint moves 60 points east
+    // and 20 south: the map zooms a level, and the place that was between the fingers still is.
+    let from = Point::new(200.0, 220.0);
+    let to = Point::new(260.0, 240.0);
+    let place = camera(&f).unproject(from);
+    let before = f.view.common.zoom.get_untracked();
+    pinch(DragPhase::Began, 1.0, from);
+    pinch(DragPhase::Changed, 1.4, Point::new(230.0, 230.0));
+    pinch(DragPhase::Changed, 2.0, to);
+    std::thread::sleep(REST);
+    pinch(DragPhase::Ended, 2.0, to);
+    f.tick();
+    assert!((f.view.common.zoom.get_untracked() - (before + 1.0)).abs() < 1e-9);
+    let now = camera(&f).project(place);
+    assert!(
+        (now.x - to.x).abs() < 1e-6 && (now.y - to.y).abs() < 1e-6,
+        "the place between the fingers is at {now:?}, the fingers at {to:?}"
+    );
+    // Where a two-finger pan arrives alongside the pinch, the pan moves the map and the pinch
+    // only zooms: the midpoint's movement is not applied twice.
+    let from = Point::new(256.0, 256.0);
+    let to = Point::new(286.0, 256.0);
+    let place = camera(&f).unproject(from);
+    let pan = |phase, dx: f64, location: Point| {
+        f.probe.emit(
+            NodeId(node),
+            Event::Pan {
+                phase,
+                delta: Point::new(dx, 0.0),
+                location,
+            },
+        );
+    };
+    pan(DragPhase::Began, 0.0, from);
+    pinch(DragPhase::Began, 1.0, from);
+    pan(DragPhase::Changed, 30.0, to);
+    pinch(DragPhase::Changed, 1.0, to);
+    std::thread::sleep(REST);
+    pan(DragPhase::Ended, 0.0, to);
+    pinch(DragPhase::Ended, 1.0, to);
+    f.tick();
+    let now = camera(&f).project(place);
+    assert!(
+        (now.x - to.x).abs() < 1e-6 && (now.y - to.y).abs() < 1e-6,
+        "the place between the fingers is at {now:?}, the fingers at {to:?}"
+    );
+    f.settle();
+    drop(f);
+    day_core::uninstall_tree();
+}
+
+#[test]
+fn a_pinch_ignores_a_collapsed_scale_and_stops_at_the_gesture_floor() {
+    let f = boot();
+    f.settle();
+    let (node, _) = f.canvas();
+    let at = Point::new(256.0, 256.0);
+    let pinch = |phase, scale: f64| {
+        f.probe.emit(
+            NodeId(node),
+            Event::Pinch {
+                phase,
+                scale,
+                location: at,
+            },
+        );
+    };
+    let zoom = || f.view.common.zoom.get_untracked();
+    set_zoom(&f, 6.0);
+    // Fingers that cross or merge report a distance near zero. That scale is not applied, and
+    // the pinch carries on from the last scale that was.
+    pinch(DragPhase::Began, 1.0);
+    pinch(DragPhase::Changed, 0.5);
+    pinch(DragPhase::Changed, 0.0005);
+    f.tick();
+    assert!((zoom() - 5.0).abs() < 1e-9, "{}", zoom());
+    pinch(DragPhase::Changed, 0.25);
+    std::thread::sleep(REST);
+    pinch(DragPhase::Ended, 0.0005);
+    f.tick();
+    assert!((zoom() - 4.0).abs() < 1e-9, "{}", zoom());
+    // A pinch out stops at zoom 1 however far the fingers go, and turns around as soon as they
+    // do: the zoom follows each change in scale, not the total since the pinch began.
+    pinch(DragPhase::Began, 1.0);
+    pinch(DragPhase::Changed, 0.01);
+    f.tick();
+    assert!((zoom() - 1.0).abs() < 1e-9, "{}", zoom());
+    pinch(DragPhase::Changed, 0.02);
+    std::thread::sleep(REST);
+    pinch(DragPhase::Ended, 0.02);
+    f.tick();
+    assert!((zoom() - 2.0).abs() < 1e-9, "{}", zoom());
+    // A wheel tick, which is a lone event, stops there too.
+    pinch(DragPhase::Changed, 0.25);
+    f.tick();
+    assert!((zoom() - 1.0).abs() < 1e-9, "{}", zoom());
+    // A view the app set further out stays there under a pinch out, and a pinch in leaves it.
+    set_zoom(&f, 0.5);
+    pinch(DragPhase::Began, 1.0);
+    pinch(DragPhase::Changed, 0.5);
+    f.tick();
+    assert!((zoom() - 0.5).abs() < 1e-9, "{}", zoom());
+    pinch(DragPhase::Changed, 1.0);
+    std::thread::sleep(REST);
+    pinch(DragPhase::Ended, 1.0);
+    f.tick();
+    assert!((zoom() - 1.5).abs() < 1e-9, "{}", zoom());
+    f.settle();
+    drop(f);
+    day_core::uninstall_tree();
+}
+
+/// Frames at 60 per second from `t` until the zoom stops changing: each frame's change in zoom,
+/// and the time reached.
+#[expect(
+    clippy::float_cmp,
+    reason = "the glide has ended when the zoom stops changing at all"
+)]
+fn zoom_steps(f: &Fixture, mut t: f64) -> (Vec<f64>, f64) {
+    let mut last = f.view.common.zoom.get_untracked();
+    let mut steps = Vec::new();
+    for _ in 0..400 {
+        t += 0.016;
+        f.tick_at(t);
+        let zoom = f.view.common.zoom.get_untracked();
+        if zoom == last {
+            break;
+        }
+        steps.push(zoom - last);
+        last = zoom;
+    }
+    (steps, t)
+}
+
+#[test]
+fn a_fast_pinch_glides_on_and_a_touch_stops_it() {
+    let f = boot();
+    f.settle();
+    let (node, _) = f.canvas();
+    let at = Point::new(256.0, 256.0);
+    let pinch = |phase, scale: f64| {
+        f.probe.emit(
+            NodeId(node),
+            Event::Pinch {
+                phase,
+                scale,
+                location: at,
+            },
+        );
+    };
+    // The fingers move in real time, a few milliseconds between events, because the canvas
+    // measures a pinch's speed on the wall clock. Both pinches here are several times faster
+    // than the fastest glide, so each glides at that limit however the runner spaces the events.
+    let fast = |scales: [f64; 4]| {
+        pinch(DragPhase::Began, 1.0);
+        for scale in scales {
+            std::thread::sleep(Duration::from_millis(4));
+            pinch(DragPhase::Changed, scale);
+        }
+        pinch(DragPhase::Ended, scales[3]);
+    };
+    let zoom = || f.view.common.zoom.get_untracked();
+    set_zoom(&f, 8.0);
+    // A pinch in to three times the scale, released while spreading: the zoom carries on the
+    // same way, slower every frame, and stops by itself.
+    let mut t = 1.0;
+    fast([1.5, 2.0, 2.5, 3.0]);
+    t += 0.016;
+    f.tick_at(t);
+    let released = zoom();
+    assert!((released - (8.0 + 3f64.log2())).abs() < 0.05, "{released}");
+    let (steps, reached) = zoom_steps(&f, t);
+    t = reached;
+    assert!(steps.len() >= 10, "the zoom glided for {steps:?}");
+    assert!(steps.len() < 400, "the glide ended by itself");
+    assert!(steps.iter().all(|s| *s > 0.0), "{steps:?}");
+    assert!(
+        steps[steps.len() - 1] < steps[0],
+        "the glide slowed: {steps:?}"
+    );
+    // The fastest glide in adds 1.99 to the scale.
+    let limit = ((3.0 + 1.99) / 3.0_f64).log2();
+    let glided = zoom() - released;
+    assert!(glided > 0.2 && glided < limit + 0.01, "{glided} of {limit}");
+    // A pinch out glides out, and not as far in scale: the fastest takes 0.434 from it.
+    set_zoom(&f, 8.0);
+    fast([0.9, 0.8, 0.7, 0.6]);
+    t += 0.016;
+    f.tick_at(t);
+    let released = zoom();
+    let (steps, reached) = zoom_steps(&f, t);
+    t = reached;
+    assert!(steps.len() >= 3, "the zoom glided for {steps:?}");
+    assert!(steps.iter().all(|s| *s < 0.0), "{steps:?}");
+    let limit = ((0.6 - 0.434) / 0.6_f64).log2();
+    let glided = zoom() - released;
+    assert!(
+        glided < -0.1 && glided > limit - 0.01,
+        "{glided} of {limit}"
+    );
+    // A finger coming down mid-glide holds the map where it is.
+    set_zoom(&f, 8.0);
+    fast([1.5, 2.0, 2.5, 3.0]);
+    for _ in 0..3 {
+        t += 0.016;
+        f.tick_at(t);
+    }
+    let gliding = zoom();
+    t += 0.016;
+    f.tick_at(t);
+    assert!(zoom() > gliding, "the zoom is still gliding");
+    f.probe.emit(
+        NodeId(node),
+        Event::Drag {
+            phase: DragPhase::Began,
+            location: at,
+            translation: Point::ZERO,
+        },
+    );
+    t += 0.016;
+    f.tick_at(t);
+    let held = zoom();
+    t += 0.5;
+    f.tick_at(t);
+    assert_eq!(zoom(), held, "a finger down holds the zoom");
+    f.probe.emit(
+        NodeId(node),
+        Event::Drag {
+            phase: DragPhase::Ended,
+            location: at,
+            translation: Point::ZERO,
+        },
+    );
     f.settle();
     drop(f);
     day_core::uninstall_tree();
