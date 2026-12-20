@@ -81,10 +81,24 @@ pub fn map<M>(
     map_with_client(style, view, day_part_http::Client::new())
 }
 
-/// How many decoded tiles a map keeps before it drops the ones farthest from the view.
-const TILE_CACHE: usize = 256;
+static FRAMES_RECORDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many map frames the canvas has recorded in this process, for a frame-rate readout.
+pub fn frames_recorded() -> u64 {
+    FRAMES_RECORDED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// How many decoded tiles a map keeps before it drops the ones farthest from the view. A dense
+/// city tile decodes to several megabytes, so phones and tablets, which a 2 GB device shares
+/// with everything else, keep a quarter as many.
+const TILE_CACHE: usize = if MOBILE { 64 } else { 256 };
 /// How many rasterized screen tiles a map keeps; a 2x raster of a 512-point tile is 4 MB.
-const RASTER_CACHE: usize = 32;
+const RASTER_CACHE: usize = if MOBILE { 16 } else { 32 };
+const MOBILE: bool = cfg!(any(
+    target_os = "ios",
+    target_os = "android",
+    target_env = "ohos"
+));
 /// How many rasters render in one display frame's turn: each is a synchronous paint on the UI
 /// thread, so a queue of them is spread across frames rather than stalling one.
 const RASTER_PARALLEL: usize = 1;
@@ -385,6 +399,9 @@ pub fn map_with_client<M>(
     let on_drag = {
         let shared = shared.clone();
         move |drag: Drag| {
+            if drag.phase == DragPhase::Began {
+                shared.view.common.note_gesture();
+            }
             if tap_zoom_by(&shared, drag) {
                 return;
             }
@@ -420,6 +437,12 @@ pub fn map_with_client<M>(
     let on_pan = {
         let shared = shared.clone();
         move |pan: Pan| {
+            // A wheel tick is a lone `Changed`: each one counts.
+            if pan.phase == DragPhase::Began
+                || (pan.phase == DragPhase::Changed && !shared.state.borrow().panning)
+            {
+                shared.view.common.note_gesture();
+            }
             match pan.phase {
                 DragPhase::Began => shared.state.borrow_mut().panning = true,
                 DragPhase::Changed => {}
@@ -449,6 +472,12 @@ pub fn map_with_client<M>(
             if !interaction.zoom {
                 shared.state.borrow_mut().pinch = None;
                 return;
+            }
+            // A lone wheel event is a `Changed` with no pinch begun: each one counts.
+            if pinch.phase == DragPhase::Began
+                || (pinch.phase == DragPhase::Changed && shared.state.borrow().pinch.is_none())
+            {
+                shared.view.common.note_gesture();
             }
             let now = day_core::frame::now_secs();
             let (step, glide) = {
@@ -496,6 +525,9 @@ pub fn map_with_client<M>(
         let shared = shared.clone();
         move |r: Rotate| {
             if shared.view.common.interaction.get_untracked().rotate {
+                if r.phase == DragPhase::Began {
+                    shared.view.common.note_gesture();
+                }
                 rotate_by(&shared, r.phase, r.rotation.radians(), r.location);
             }
         }
@@ -644,6 +676,7 @@ fn tap_at(shared: &Rc<Shared>, point: Point) {
         double
     };
     if double && shared.view.common.interaction.get_untracked().zoom {
+        shared.view.common.note_gesture();
         let camera = camera_now(shared);
         let target = camera.zoomed_about((camera.zoom + 1.0).round(), point);
         animate_to(shared, target, TAP_ZOOM_SECS);
@@ -1205,6 +1238,7 @@ fn draw_frame(shared: &Rc<Shared>, d: &mut Draw, size: Size) {
         (style, sprite, tiles, screen)
     };
     let started = Stopwatch::start();
+    FRAMES_RECORDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let _ = render::take_bucket_time();
     // Nothing leaves the canvas: rasters and the label layer are blitted here, outside the
     // renderer's own clip, and not every toolkit clips a canvas to its frame on its own.

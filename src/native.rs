@@ -271,6 +271,7 @@ fn receive(view: MapView, text: &str, reported: &Cell<Camera>) {
                 marker,
             }));
         }
+        Some("gesture") => view.note_gesture(),
         Some("ready") => view.status.set(MapStatus::Ready),
         Some("error") => view.status.set(MapStatus::Failed(
             value["code"].as_str().unwrap_or("native-map-error").into(),

@@ -44,7 +44,7 @@ mod view;
 pub use camera::{Camera, LngLat};
 pub use render::FeatureHit;
 pub use source::TileId;
-pub use view::{CanvasMapView, MapStatus, Marker, MarkerId, map, map_with_client};
+pub use view::{CanvasMapView, MapStatus, Marker, MarkerId, frames_recorded, map, map_with_client};
 
 /// A value in a feature's properties or produced by an expression: the JSON value model of the
 /// MapLibre style spec plus the types its expressions add (a color, a formatted string, an

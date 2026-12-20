@@ -116,6 +116,12 @@ new wrapper creates fresh language and diagnostic state.
 The provider retains style JSON/URL inputs, reactive style changes, custom HTTP clients,
 expression evaluation, vector tile decoding, sprites, sample data, and PMTiles sources.
 See the [canvas renderer reference](crates/canvas/README.md) for its rendering limits.
+
+`MapView::gesture` counts the camera gestures the user makes on any provider, so an app can tell
+the user's moves from its own, and `day_piece_map::tour` plans a camera tour through a list of
+stops (`WORLD_CAPITALS` goes once around the world) that an app advances each display frame.
+The demo's World Tour uses both.
+
 Day's canvas renderer supports a subset of the MapLibre style specification and renders vector tiles directly.
 It can display OpenStreetMap-based maps or custom geographic data. It does not embed a MapLibre SDK.
 

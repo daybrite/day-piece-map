@@ -1,0 +1,40 @@
+# Copyright © The Daybrite Project
+# SPDX-License-Identifier: MPL-2.0
+#
+# The World Tour button: it starts the tour, a drag on the map pauses it, the button resumes it
+# from where the drag left the map, and pauses it again. On the built-in island, so it needs no
+# network; the tour flies over empty sea, and the assertions read the stop it is heading for.
+#
+#     day launch -t macos-appkit --script dayscript/tour.yaml
+name: tour
+description: Start the World Tour, pause it with a drag, resume it with the button, and pause it again.
+flow:
+  - wait_for: { id: map_canvas }
+  - select: { id: map_source, index: 7 }
+  - pause: { secs: 2.0 }
+  - assert_text: { id: map_world_tour, text: "World Tour" }
+
+  # The first leg flies from the island to Boston.
+  - tap: { id: map_world_tour }
+  - pause: { secs: 1.0 }
+  - assert_text: { id: map_tour_stop, text: "Boston, 1 of 37" }
+  - screenshot: tour-flying
+
+  # A drag takes the camera over: the tour stays on its first leg however long it waits, where a
+  # running tour would have reached Boston and moved on to London within 11 seconds.
+  - drag: { id: map_canvas, from: [400, 300], to: [150, 300], steps: 8 }
+  - pause: { secs: 12.0 }
+  - assert_text: { id: map_tour_stop, text: "Boston, 1 of 37" }
+  - screenshot: tour-paused
+
+  # The button resumes it: it flies on from where the drag left the map, reaches Boston, and
+  # heads for London.
+  - tap: { id: map_world_tour }
+  - pause: { secs: 12.0 }
+  - assert_text: { id: map_tour_stop, text: "London, 2 of 37" }
+
+  # And pauses it again.
+  - tap: { id: map_world_tour }
+  - pause: { secs: 12.0 }
+  - assert_text: { id: map_tour_stop, text: "London, 2 of 37" }
+  - screenshot: tour-paused-again

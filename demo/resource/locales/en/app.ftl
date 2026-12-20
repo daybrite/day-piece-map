@@ -41,6 +41,12 @@ status_failed = Failed: { $reason }
 position = { $lat }, { $lng } at zoom { $zoom }
 frame = { $tiles } tiles drawn, { $labels } labels, { $pending } loading
 
+# Comparing the providers: a readout once a second, and a timed tour of the map.
+perf_live = CPU { $cpu }%, memory { $memory } MB, canvas { $canvas } frames/s
+benchmark = Benchmark
+benchmark_running = Touring the map, { $seconds } s left
+benchmark_result = { $provider }: { $fps } frames/s on screen, canvas { $canvas }/s, CPU { $cpu }%, memory { $memory } MB
+
 # Map provider selection and setup.
 map_provider_osm = OpenStreetMap
 map_provider_apple = Apple Maps
@@ -122,3 +128,5 @@ sight_island_center = Island center
 sight_east_coast = East coast
 sight_trafalgar_square = Trafalgar Square
 sight_elizabeth_tower = Elizabeth Tower
+world_tour = World Tour
+world_tour_stop = { $name }, { $index } of { $count }

@@ -35,6 +35,11 @@ status_failed = Échec : { $reason }
 position = { $lat }, { $lng } au zoom { $zoom }
 frame = { $tiles } tuiles dessinées, { $labels } étiquettes, { $pending } en chargement
 
+perf_live = Processeur { $cpu } %, mémoire { $memory } Mo, canevas { $canvas } images/s
+benchmark = Mesurer
+benchmark_running = Parcours de la carte, encore { $seconds } s
+benchmark_result = { $provider } : { $fps } images/s à l’écran, canevas { $canvas }/s, processeur { $cpu } %, mémoire { $memory } Mo
+
 # Map provider selection and setup.
 map_provider_osm = OpenStreetMap
 map_provider_apple = Apple Maps
@@ -116,3 +121,5 @@ sight_island_center = Centre de l’île
 sight_east_coast = Côte est
 sight_trafalgar_square = Trafalgar Square
 sight_elizabeth_tower = Tour Elizabeth
+world_tour = Tour du monde
+world_tour_stop = { $name }, { $index } sur { $count }

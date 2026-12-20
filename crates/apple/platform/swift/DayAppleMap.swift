@@ -59,6 +59,16 @@ private final class DayAppleMap: MKMapView, MKMapViewDelegate {
         addGestureRecognizer(doubleTap)
         tap.require(toFail: doubleTap)
         addGestureRecognizer(tap)
+        // A finger coming down starts every user gesture. This recognizer only watches: it
+        // recognizes alongside MapKit's own and cancels nothing.
+        let touch = UILongPressGestureRecognizer(target: self, action: #selector(touched(_:)))
+        touch.minimumPressDuration = 0
+        touch.allowableMovement = .greatestFiniteMagnitude
+        touch.cancelsTouchesInView = false
+        touch.delaysTouchesBegan = false
+        touch.delaysTouchesEnded = false
+        touch.delegate = self
+        addGestureRecognizer(touch)
         #else
         let tap = NSClickGestureRecognizer(target: self, action: #selector(tapped(_:)))
         tap.delegate = self
@@ -68,10 +78,28 @@ private final class DayAppleMap: MKMapView, MKMapViewDelegate {
     }
     #if os(iOS)
     @objc private func tapped(_ recognizer: UITapGestureRecognizer) { reportTap(recognizer.location(in: self)) }
+    @objc private func touched(_ recognizer: UILongPressGestureRecognizer) {
+        if recognizer.state == .began { send(["event":"gesture"]) }
+    }
     override func layoutSubviews() { super.layoutSubviews(); flushCamera() }
     override func didMoveToWindow() { super.didMoveToWindow(); flushCamera() }
     #else
     @objc private func tapped(_ recognizer: NSClickGestureRecognizer) { reportTap(recognizer.location(in: self)) }
+    // The events MapKit turns into camera moves, each reported as a user gesture first.
+    override func mouseDown(with event: NSEvent) { send(["event":"gesture"]); super.mouseDown(with: event) }
+    override func scrollWheel(with event: NSEvent) {
+        if event.phase == .began || event.phase.isEmpty && event.momentumPhase.isEmpty { send(["event":"gesture"]) }
+        super.scrollWheel(with: event)
+    }
+    override func magnify(with event: NSEvent) {
+        if event.phase == .began || event.phase.isEmpty { send(["event":"gesture"]) }
+        super.magnify(with: event)
+    }
+    override func rotate(with event: NSEvent) {
+        if event.phase == .began || event.phase.isEmpty { send(["event":"gesture"]) }
+        super.rotate(with: event)
+    }
+    override func smartMagnify(with event: NSEvent) { send(["event":"gesture"]); super.smartMagnify(with: event) }
     override func layout() { super.layout(); flushCamera() }
     override func setFrameSize(_ size: NSSize) { super.setFrameSize(size); flushCamera() }
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); flushCamera() }

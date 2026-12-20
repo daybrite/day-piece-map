@@ -258,6 +258,11 @@ fn gestures_move_the_view() {
     f.settle();
     let (node, _) = f.canvas();
     let start = f.view.common.center.get_untracked();
+    // The app's own moves are not gestures.
+    f.view
+        .common
+        .jump_to(start, f.view.common.zoom.get_untracked());
+    assert_eq!(f.view.common.gesture.get_untracked(), 0);
     // A drag of 100 points east moves the content east, so the center moves west.
     f.probe.emit(
         NodeId(node),
@@ -286,6 +291,11 @@ fn gestures_move_the_view() {
     f.tick();
     let after_drag = f.view.common.center.get_untracked();
     assert!(after_drag.lng < start.lng, "{start:?} -> {after_drag:?}");
+    assert_eq!(
+        f.view.common.gesture.get_untracked(),
+        1,
+        "the drag counts as one gesture"
+    );
     assert!((after_drag.lat - start.lat).abs() < 1e-9);
     // A pinch to twice the scale is one zoom level, about its location: the point under the
     // fingers stays put. The fingers rest before lifting, so no zoom glide follows: the canvas

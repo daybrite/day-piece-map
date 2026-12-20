@@ -75,6 +75,9 @@ public final class DayGoogleMap extends FrameLayout
                 if (disposed) return;
                 map = ready;
                 map.setOnCameraIdleListener(() -> cameraChanged());
+                map.setOnCameraMoveStartedListener(reason -> {
+                    if (reason == GoogleMap.OnCameraMoveStartedListener.REASON_GESTURE) send("gesture", new JSONObject());
+                });
                 map.setOnMapClickListener(location -> tap(location, null));
                 map.setOnMarkerClickListener(marker -> { tap(marker.getPosition(), (String) marker.getTag()); return false; });
                 map.setOnMapLoadedCallback(() -> send("ready", new JSONObject()));
@@ -278,6 +281,7 @@ public final class DayGoogleMap extends FrameLayout
         }
         if (map != null) {
             map.setOnCameraIdleListener(null); map.setOnMapClickListener(null);
+            map.setOnCameraMoveStartedListener(null);
             map.setOnMarkerClickListener(null); map.setOnMapLoadedCallback(null);
         }
         pause();

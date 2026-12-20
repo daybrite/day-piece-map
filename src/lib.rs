@@ -7,6 +7,7 @@
 //! to preserve camera and annotations. Provider-specific options live in the provider crates.
 
 mod coordinates;
+pub mod tour;
 pub use coordinates::{LngLat, MAX_LATITUDE, MAX_ZOOM, wrap_bearing};
 #[doc(hidden)]
 #[cfg(feature = "native-bridge")]
@@ -157,6 +158,11 @@ pub struct MapView {
     pub interaction: Signal<Interaction>,
     /// Provider-facing command stream. Observe serial numbers; do not replay on remount.
     pub request: Signal<Option<CameraRequest>>,
+    /// Counts camera gestures the user has made on the map: drags, pinches, twists, scrolls
+    /// and double taps. Watch it to tell the user's moves from the app's own, for example to
+    /// stop an animation when the user takes over. Providers add to it through
+    /// [`MapView::note_gesture`].
+    pub gesture: Signal<u64>,
     next_marker: Signal<u64>,
 }
 
@@ -173,8 +179,16 @@ impl MapView {
             interaction: Signal::new(Interaction::default()),
             tap: Signal::new(None),
             request: Signal::new(None),
+            gesture: Signal::new(0),
             next_marker: Signal::new(1),
         }
+    }
+
+    /// Count a camera gesture by the user in [`MapView::gesture`]. Providers call this as a
+    /// gesture begins; apps have no reason to.
+    pub fn note_gesture(&self) {
+        self.gesture
+            .set(self.gesture.get_untracked().wrapping_add(1));
     }
 
     /// Put a marker on the map.

@@ -46,6 +46,18 @@ The provider picker offers OpenStreetMap and Apple Maps on iOS/macOS, and OpenSt
 on Android. Other platforms use OpenStreetMap through Day’s canvas renderer. The shared camera and markers survive switching;
 style, language, and tile diagnostics apply only to the canvas renderer. Switching back remounts its renderer.
 
+To compare the providers on one device, pick one and press Benchmark. A 12-second tour circles the
+map and zooms in and out by a level, writing the shared camera once per display frame. It then
+reports how many frames reached the screen, how many frames the canvas drew, CPU time (100% is
+one core) and the peak memory footprint. The live readout beside the button shows the same
+figures each second. Run each provider twice: the first tour also fetches tiles.
+
+World Tour flies from Boston eastward around the world through 35 capitals and back, zooming out
+to travel and in to show each city. It moves the shared camera itself, a step each display frame,
+so every provider follows the same path and can be switched mid-flight. The button pauses and
+resumes the tour; dragging, pinching or scrolling the map pauses it too, and it resumes from
+wherever the map was left. `dayscript/tour.yaml` checks that, offline on the island.
+
 Apple uses the system MapKit framework without a service key. For Google Maps, configure
 `com.google.android.geo.API_KEY` in `platform/android/AndroidManifest.xml` and run on a device
 with Google Play services. The demo uses Skip Showcase's development sample key so the two
