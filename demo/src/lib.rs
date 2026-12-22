@@ -612,9 +612,9 @@ impl WorldTour {
             button(res::str::world_tour())
                 .icon(move || {
                     if running.get() {
-                        Symbol::Pause
+                        crate::res::vectors::pause_fill.symbol()
                     } else {
-                        Symbol::Play
+                        crate::res::vectors::play_fill.symbol()
                     }
                 })
                 .action(move || tour.toggle())
