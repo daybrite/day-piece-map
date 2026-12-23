@@ -371,9 +371,14 @@ pub fn root() -> impl Piece {
         row((status, position))
             .spacing(Space::M)
             .fit(RowFit::Wrap { run_spacing: 4.0 }),
-        row((frame, tap))
-            .spacing(Space::M)
-            .fit(RowFit::Wrap { run_spacing: 4.0 }),
+        // Each on its own line. The frame readout says what the canvas drew, so in a wrapping
+        // row with the tap readout its width decided how tall the canvas was, and so what the
+        // canvas drew next: a wider count wrapped the row, the shorter canvas drew fewer tiles,
+        // the narrower count unwrapped it, and the two layouts alternated without end.
+        column((frame, tap))
+            .spacing(4.0)
+            .align(HAlign::Leading)
+            .grow(Dimension::Width),
         performance(view, provider, world_tour),
     ))
     .spacing(Space::S)
